@@ -1,0 +1,81 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>InvenTrack</title><link rel="icon" href="data:,">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f3f6f5,#101c1b);--card:light-dark(#fff,#182826);--ink:light-dark(#142b28,#e4efec);--line:light-dark(#cbd9d6,#2f4643);--go:#0d6b60}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 "Segoe UI",system-ui,sans-serif}
+header,main{max-width:960px;margin:auto;padding:16px}header,nav,.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}header b{font-size:22px;margin-right:auto}
+input,select,button{font:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:inherit}
+button{cursor:pointer}.go,[aria-current]{background:var(--go);color:#fff}
+section,article{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:14px;margin-bottom:12px}
+.totals{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr))}.totals strong{display:block;font-size:30px}
+table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:6px;border-bottom:1px solid var(--line)}.scroll{overflow-x:auto}
+article{border-left:5px solid var(--go)}#msg{position:fixed;bottom:12px;left:12px;right:12px;text-align:center}#msg:empty{display:none}
+dl{display:grid;grid-template-columns:auto 1fr;gap:2px 14px}dd{margin:0}
+</style>
+<header><b>InvenTrack</b><nav id="nav"></nav></header><main id="main"></main><section id="msg" role="status"></section>
+<script>
+const $=s=>document.querySelector(s), esc=v=>String(v??'').replace(/[&<>"']/g,c=>`&#${c.charCodeAt(0)};`);
+const inr=p=>'₹'+(p/100).toLocaleString('en-IN'), paise=v=>Math.round(Number(v)*100);
+let me=JSON.parse(sessionStorage.getItem('me')||'null'), view;
+const say=t=>{$('#msg').textContent=t;setTimeout(()=>$('#msg').textContent='',4000)};
+async function api(path,method='GET',body,type='application/json'){
+  const r=await fetch('/api/'+path,{method,headers:{'Content-Type':type,Authorization:'Bearer '+(me?.token||'')},body:body===undefined?undefined:type==='text/csv'?body:JSON.stringify(body)});
+  const d=r.headers.get('content-type')?.includes('json')?await r.json():await r.text();
+  if(!r.ok){if(r.status===401&&me)out();const m=Array.isArray(d.detail)?'Check the values you entered':d.detail||'Something went wrong';say(m);throw Error(m)}
+  return d}
+function out(){me=null;sessionStorage.clear();render()}
+function form(el,fn){$(el).onsubmit=async e=>{e.preventDefault();const b=e.submitter;b.disabled=true;try{await fn(Object.fromEntries(new FormData(e.target)),b)}catch{}b.disabled=false}}
+const input=(n,label,type='text',extra='')=>`<label>${label}<br><input name="${n}" type="${type}" ${extra} required></label>`;
+function auth(){
+  $('#main').innerHTML=`<section><h1>Find the money your shop is losing</h1><p>Sign in, or enter a shop name to create an account.</p><form class="row">${input('email','Email','email')}${input('password','Password (8+ characters)','password','minlength="8"')}<label>Shop name (new accounts)<br><input name="shop"></label><button class="go" value="login">Sign in</button><button value="register">Create account</button></form></section>`;
+  form('form',async(f,b)=>{me=await api(b.value,'POST',f);sessionStorage.setItem('me',JSON.stringify(me));view=null;render()})}
+const views={
+ async Losses(){
+  const all=await api('cases'), open=all.filter(c=>c.status==='open');
+  const sum=k=>inr(open.filter(c=>c.kind===k).reduce((a,c)=>a+c.amount,0));
+  $('#main').innerHTML=`<div class="totals row"><section>Potential revenue leakage<strong>${sum('discount')}</strong></section><section>Stock discrepancy value<strong>${sum('stock')}</strong></section><section>Capital in excess stock<strong>${sum('excess')}</strong></section></div>
+  <div class="row"><button class="go" id="scan">Scan records</button><button id="exp">Export CSV</button><input id="q" placeholder="Search cases"><select id="st"><option>open<option>resolved<option>dismissed</select></div><p id="list"></p>`;
+  const list=()=>{const q=$('#q').value.toLowerCase(),rows=all.filter(c=>c.status===$('#st').value&&c.title.toLowerCase().includes(q));
+   $('#list').innerHTML=rows.slice(0,100).map(c=>`<article data-id="${c.id}"><b>${esc(c.title)}</b> <span>${c.amount?inr(c.amount):'Review'}</span>${c.recurred?` <em>${c.recurred} similar since resolved</em>`:''}
+   <details><summary>Evidence and action</summary><dl>${Object.entries(c.evidence).map(([k,v])=>`<dt>${esc(k.replace('_',' '))}<dd>${esc(['unit_price','discount','allowed','unit_cost'].includes(k)?inr(v):v)}`).join('')}</dl><p class="why"></p><div class="row"><button data-a="explain">Explain</button><input placeholder="Owner note" value="${esc(c.note)}"><button data-a="resolved">Resolve</button><button data-a="dismissed">Dismiss</button><button data-a="open">Reopen</button></div></details></article>`).join('')||'<section>No cases here. Add sales or stock counts, then scan records.</section>'};
+  list();$('#q').oninput=$('#st').onchange=list;
+  $('#scan').onclick=async()=>{const r=await api('scan','POST');await render();say(`Checked ${r.lines_checked} sale lines`+(r.ml_ran?'':'. Unusual-pattern check needs 30 or more'))};
+  $('#exp').onclick=async()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([await api('export/cases')]));a.download='inventrack-cases.csv';a.click()};
+  $('#list').onclick=async e=>{const a=e.target.dataset.a,el=e.target.closest('article');if(!a)return;
+   if(a==='explain'){const r=await api(`cases/${el.dataset.id}/explain`);el.querySelector('.why').textContent=(r.source==='llm'?'AI explanation: ':'Standard guidance: ')+r.text}
+   else{await api('cases/'+el.dataset.id,'PATCH',{status:a,note:el.querySelector('input').value});await render();say('Case updated')}}},
+ async Billing(){
+  const ps=await api('products');let cart=[];
+  $('#main').innerHTML=`<section><h2>New bill</h2><form class="row"><label>Product<br><select name="id" required>${ps.map(p=>`<option value="${p.id}">${esc(p.name)}, ${inr(p.price)} (${p.stock} left)`).join('')}</select></label>${input('qty','Quantity','number','min="1" value="1"')}${input('disc','Line discount (₹)','number','min="0" step="0.01" value="0"')}<button>Add line</button></form><p id="cart"></p><button class="go" id="bill">Save bill</button></section>`;
+  form('form',async f=>{const p=ps.find(p=>p.id==f.id);if(!p)return;cart.push({product_id:p.id,qty:+f.qty,discount:paise(f.disc)});
+   $('#cart').innerHTML=cart.map(i=>{const p=ps.find(x=>x.id===i.product_id);return`${esc(p.name)} × ${i.qty}: ${inr(i.qty*p.price-i.discount)}`}).join('<br>')});
+  $('#bill').onclick=async()=>{if(!cart.length)return say('Add a line first');const r=await api('invoices','POST',cart);await render();say(`Saved invoice #${r.invoice}`)}},
+ async Stock(){
+  const ps=await api('products'),own=me.role==='owner';
+  $('#main').innerHTML=`<section class="scroll"><table><tr><th>SKU<th>Product<th>Stock<th>Price<th></tr>${ps.map(p=>`<tr><td>${esc(p.sku)}<td>${esc(p.name)}<td>${p.stock}${p.stock<=p.reorder_level?' (low)':''}<td>${inr(p.price)}<td><button data-c="${p.id}">Count</button>${own?` <button data-e="${p.id}">Edit</button> <button data-d="${p.id}">Delete</button>`:''}`).join('')}</table></section>
+  ${own?`<section><h2 id="h">Add product</h2><form class="row">${input('sku','SKU')}${input('name','Name')}${['cost','price'].map(n=>input(n,n+' (₹)','number','min="0" step="0.01"')).join('')}${['stock','max_stock','reorder_level'].map(n=>input(n,n.replace('_',' '),'number','min="0"')).join('')}<button class="go">Save product</button></form></section>`:''}<section id="count" hidden><form class="row" id="cf">${input('counted','Physical count','number','min="0"')}<button class="go">Record count</button></form></section>`;
+  let edit,cid;
+  if(own)form('form:not(#cf)',async f=>{for(const k in f)if(!['sku','name'].includes(k))f[k]=['cost','price'].includes(k)?paise(f[k]):+f[k];await api('products'+(edit?'/'+edit:''),edit?'PUT':'POST',f);await render();say('Product saved')});
+  form('#cf',async f=>{const r=await api(`products/${cid}/count`,'POST',{counted:+f.counted});await render();say(`Count saved. Missing units: ${r.missing}`)});
+  $('table').onclick=async e=>{const d=e.target.dataset;
+   if(d.c){cid=d.c;$('#count').hidden=false;$('#cf input').focus()}
+   if(d.e){edit=d.e;const p=ps.find(p=>p.id==edit),f=$('form');for(const el of f.elements)if(el.name)el.value=['cost','price'].includes(el.name)?p[el.name]/100:p[el.name];$('#h').textContent='Edit product';f.scrollIntoView()}
+   if(d.d&&e.target.textContent==='Delete')e.target.textContent='Confirm delete';else if(d.d){await api('products/'+d.d,'DELETE');await render();say('Product deleted')}}},
+ async Settings(){
+  const s=await api('settings');
+  $('#main').innerHTML=`<section><h2>Discount policy</h2><form id="p" class="row">${input('pct','Maximum discount (%)','number',`min="0" max="100" value="${s.max_discount_pct}"`)}<button class="go">Save limit</button></form></section>
+  <section><h2>Add staff login</h2><form id="s" class="row">${input('email','Email','email')}${input('password','Password','password','minlength="8"')}<button class="go">Add staff</button></form></section>
+  <section><h2>Import products</h2><p>CSV columns: sku, name, cost, price, stock, max_stock, reorder_level. Cost and price are in paise (₹1 = 100).</p><input type="file" id="file" accept=".csv"></section>`;
+  form('#p',async f=>{await api('settings','PUT',{max_discount_pct:+f.pct});say('Limit saved')});
+  form('#s',async f=>{await api('staff','POST',f);say('Staff added')});
+  $('#file').onchange=async e=>{const r=await api('import/products','POST',await e.target.files[0].text(),'text/csv');say(`Imported ${r.imported} products`)}}};
+async function render(){
+  const names=!me?[]:me.role==='owner'?Object.keys(views):['Billing','Stock'];
+  view=names.includes(view)?view:names[0];
+  $('#nav').innerHTML=names.map(n=>`<button ${n===view?'aria-current="page"':''}>${n}</button>`).join('')+(me?'<button>Sign out</button>':'');
+  $('#nav').onclick=e=>{const t=e.target.textContent;if(e.target.tagName!=='BUTTON')return;if(t==='Sign out')return out();view=t;render()};
+  if(!me)return auth();
+  $('#main').textContent='Loading…';
+  try{await views[view]()}catch{$('#main').textContent='Could not load this page. Select it again to retry.'}}
+render();
+</script></html>
