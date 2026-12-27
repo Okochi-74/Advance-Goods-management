@@ -9,12 +9,41 @@ ADVICE = {"discount": "Require owner approval for discounts above the limit.",
           "excess": "Pause replenishment. This is tied-up capital, not a confirmed loss.",
           "anomaly": "Unusual pattern, not proof of loss. Check the bill with the staff member."}
 MIN_LINES = 30
+OPEN = ("open", "reviewing")
+
+def rupees(paise):
+    return f"\u20b9{paise / 100:,.2f}"
+
+def describe(kind, e):
+    """Evidence (money in paise) as a sentence a shop owner can read."""
+    if kind == "discount":
+        return (f"INV-{e['invoice']:06d} \u00b7 {e['sku']} \u00b7 {e['qty']} \u00d7 {rupees(e['unit_price'])} \u00b7 "
+                f"discount {rupees(e['discount'])}, limit allows {rupees(e['allowed'])}")
+    if kind == "stock":
+        return (f"{e['sku']} \u00b7 expected {e['expected']}, counted {e['counted']} \u00b7 "
+                f"unit cost {rupees(e['unit_cost'])} \u00b7 counted by {e['by']}")
+    if kind == "excess":
+        return f"{e['sku']} \u00b7 in stock {e['stock']}, maximum {e['max_stock']} \u00b7 unit cost {rupees(e['unit_cost'])}"
+    if kind == "anomaly":
+        return (f"INV-{e['invoice']:06d} \u00b7 {e['sku']} \u00b7 quantity {e['qty']} \u00b7 "
+                f"discount {rupees(e['discount'])}")
+    return str(e)
+
+def flag_discount(db, shop, line, inv, sku):
+    """Raise a case when a line's discount is above the shop limit. Returns True if it did."""
+    allowed = -(-line.qty * line.unit_price * shop.max_discount_pct // 100)  # round up
+    if line.discount <= allowed + 1:  # 1 paisa of slack for splitting a bill discount across lines
+        return False
+    upsert(db, shop.id, "discount", line.id, f"Discount above limit, invoice #{inv.id}", line.discount - allowed,
+           {"invoice": inv.id, "sku": sku, "qty": line.qty, "unit_price": line.unit_price,
+            "discount": line.discount, "allowed": allowed, "date": inv.created.isoformat()})
+    return True
 
 def upsert(db, shop, kind, ref, title, amount, evidence):
     case = db.query(Case).filter_by(shop_id=shop, kind=kind, ref=ref).first()
     if not case:
         db.add(Case(shop_id=shop, kind=kind, ref=ref, title=title, amount=amount, evidence=evidence))
-    elif case.status == "open":
+    elif case.status in OPEN:
         case.title, case.amount, case.evidence = title, amount, evidence
 
 def features(line, inv):
@@ -31,14 +60,9 @@ def scan(db, shop_id):
             .join(Product, Line.product_id == Product.id).filter(Invoice.shop_id == shop_id).all())
     flagged = set()
     for line, inv, p in rows:
-        allowed = line.qty * line.unit_price * shop.max_discount_pct // 100
-        ev = {"invoice": inv.id, "sku": p.sku, "qty": line.qty, "unit_price": line.unit_price,
-              "discount": line.discount, "allowed": allowed, "date": inv.created.isoformat()}
         # A later policy change does not remove cases already raised.
-        if line.discount > allowed:
+        if flag_discount(db, shop, line, inv, p.sku):
             flagged.add(line.id)
-            upsert(db, shop_id, "discount", line.id, f"Discount above limit, invoice #{inv.id}",
-                   line.discount - allowed, ev)
     for p in db.query(Product).filter_by(shop_id=shop_id):
         extra = p.stock - p.max_stock
         if extra > 0:

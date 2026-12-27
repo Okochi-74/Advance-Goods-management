@@ -15,6 +15,7 @@ const state = {
 
 const currency = (value) => new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(value || 0));
 const byId = (id) => document.getElementById(id);
+const dateTime = (value) => value ? new Date(value).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }) : "—";
 
 
 function escapeHtml(value) {
@@ -37,7 +38,9 @@ function emptyMessage(title, description) {
 
 async function loadAppData() {
   const [products, invoices, cases, policies] = await Promise.all([
-    apiRequest("/api/products"), apiRequest("/api/invoices"), apiRequest("/api/loss-cases"), apiRequest("/api/policies"),
+    apiRequest("/api/products"), apiRequest("/api/invoices"),
+    // Loss cases are owner-only; asking as staff would fail the whole page.
+    getAuthUser()?.role === "staff" ? [] : apiRequest("/api/loss-cases"), apiRequest("/api/policies"),
   ]);
   state.products = products;
   state.invoices = invoices;
@@ -64,7 +67,7 @@ function navigateTo(pageName) {
   target.classList.add("active");
   document.querySelectorAll(".nav-item").forEach((button) => button.classList.toggle("active", button.dataset.page === pageName));
   const activeButton = document.querySelector(`.nav-item[data-page="${pageName}"]`);
-  byId("page-name").textContent = activeButton ? activeButton.textContent.trim().replace(/\s+/g, " ") : pageName;
+  byId("page-name").textContent = activeButton ? [...activeButton.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent).join("").trim() : pageName;
   byId("sidebar").classList.remove("open");
   if (pageName === "audit") renderAuditLog();
   if (pageName === "profit-analytics") renderDemoAnalytics();
@@ -79,14 +82,17 @@ function bindNavigation() {
 
 
 async function renderOverview() {
-  const data = await apiRequest("/api/summary");
+  // Use the visitor's local clock and update before waiting for the summary API.
   const now = new Date();
   const hour = now.getHours();
   const greeting = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
   const heading = document.querySelector("#page-overview .page-heading h1");
   const dateLabel = document.querySelector("#page-overview .page-heading .eyebrow");
-  if (heading) heading.innerHTML = greeting + ", " + escapeHtml(getAuthUser()?.store_name || "Store owner") + ' <span class="wave">✦</span>';
+  if (heading) heading.innerHTML = greeting + ", " + escapeHtml(getAuthUser()?.store_name || "Store owner") + ' <span class="wave">👋</span>';
   if (dateLabel) dateLabel.textContent = now.toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric" }).toUpperCase();
+
+  // Fetch dashboard data only after the greeting has already been refreshed.
+  const data = await apiRequest("/api/summary");
   byId("metric-revenue").textContent = currency(data.revenue);
   byId("metric-invoices").textContent = data.invoice_count;
   byId("metric-impact").textContent = currency(data.potential_impact);
@@ -153,7 +159,7 @@ function renderBillingProducts(searchText = byId("billing-search")?.value || "")
 }
 function renderInvoiceHistory() {
   byId("invoice-history").innerHTML = state.invoices.length ? state.invoices.map((invoice) => `
-    <tr><td class="invoice-name">${escapeHtml(invoice.invoice_number)}</td><td>${invoice.items?.reduce((total, item) => total + item.quantity, 0) || 0}</td><td>${currency(invoice.subtotal)}</td><td>${currency(invoice.discount)}</td><td>${currency(invoice.gst)}</td><td><strong>${currency(invoice.total)}</strong></td><td>${escapeHtml(invoice.created_at)}</td></tr>`).join("") : `<tr><td colspan="7">Invoices will appear after you generate a bill.</td></tr>`;
+    <tr><td class="invoice-name">${escapeHtml(invoice.invoice_number)}</td><td>${invoice.items?.reduce((total, item) => total + item.quantity, 0) || 0}</td><td>${currency(invoice.subtotal)}</td><td>${currency(invoice.discount)}</td><td>${currency(invoice.gst)}</td><td><strong>${currency(invoice.total)}</strong></td><td>${dateTime(invoice.created_at)}</td></tr>`).join("") : `<tr><td colspan="7">Invoices will appear after you generate a bill.</td></tr>`;
 }
 
 function renderCart() {
@@ -173,14 +179,14 @@ function renderCart() {
 }
 
 function renderLossCases(filter = state.activeLossFilter) {
-  const open = state.lossCases.filter((item) => !["Dismissed", "Resolved"].includes(item.status));
+  const open = state.lossCases.filter((item) => !["Dismissed", "Resolved", "Approved"].includes(item.status));
   const potentialImpact = open.reduce((sum, item) => sum + item.potential_impact, 0);
   const bySeverity = open.filter((item) => item.severity === "High" || item.severity === "Critical").length;
-  byId("case-summary").textContent = `${open.length} cases to review`;
+  byId("case-summary").textContent = `${open.length} case${open.length === 1 ? "" : "s"} to review`;
   byId("loss-metrics").innerHTML = `<div class="loss-metric"><span>Open review cases</span><strong>${open.length}</strong></div><div class="loss-metric"><span>Estimated potential impact</span><strong>${currency(potentialImpact)}</strong></div><div class="loss-metric"><span>High-priority cases</span><strong>${bySeverity}</strong></div>`;
   const visible = filter === "All" ? state.lossCases : state.lossCases.filter((item) => item.status === filter);
   byId("loss-case-list").innerHTML = visible.length ? visible.map((item) => `
-    <article class="loss-case"><div><div class="case-title-row"><strong>${escapeHtml(item.title)}</strong><span class="case-badge ${item.severity.toLowerCase()}">${escapeHtml(item.severity)}</span></div><div class="case-detail">${escapeHtml(item.details)}</div><div class="case-meta"><span class="case-badge">${escapeHtml(item.category)}</span><span class="case-badge">Case #${item.id}</span><span class="case-badge">${escapeHtml(item.created_at)}</span></div></div><div class="case-impact"><strong>${currency(item.potential_impact)}</strong><small>Potential impact · estimate</small><select aria-label="Update case status" data-case-status="${item.id}"><option ${item.status === "New" ? "selected" : ""}>New</option><option ${item.status === "Under Investigation" ? "selected" : ""}>Under Investigation</option><option ${item.status === "Approved" ? "selected" : ""}>Approved</option><option ${item.status === "Dismissed" ? "selected" : ""}>Dismissed</option><option ${item.status === "Resolved" ? "selected" : ""}>Resolved</option></select></div></article>`).join("") : emptyMessage("No cases here", "There are no cases for this filter.");
+    <article class="loss-case"><div><div class="case-title-row"><strong>${escapeHtml(item.title)}</strong><span class="case-badge ${item.severity.toLowerCase()}">${escapeHtml(item.severity)}</span></div><div class="case-detail">${escapeHtml(item.details)}</div><div class="case-meta"><span class="case-badge">${escapeHtml(item.category)}</span><span class="case-badge">Case #${item.id}</span><span class="case-badge">${dateTime(item.created_at)}</span></div></div><div class="case-impact"><strong>${currency(item.potential_impact)}</strong><small>Potential impact · estimate</small><select aria-label="Update case status" data-case-status="${item.id}"><option ${item.status === "New" ? "selected" : ""}>New</option><option ${item.status === "Under Investigation" ? "selected" : ""}>Under Investigation</option><option ${item.status === "Approved" ? "selected" : ""}>Approved</option><option ${item.status === "Dismissed" ? "selected" : ""}>Dismissed</option><option ${item.status === "Resolved" ? "selected" : ""}>Resolved</option></select></div></article>`).join("") : emptyMessage("No cases here", "There are no cases for this filter.");
 }
 function renderPolicyForm() {
   byId("max-discount").value = state.policies.max_discount_percent;
@@ -188,7 +194,7 @@ function renderPolicyForm() {
 }
 async function renderAuditLog() {
   const logs = await apiRequest("/api/audit");
-  byId("audit-table").innerHTML = logs.length ? logs.map((entry) => `<tr><td><strong>${escapeHtml(entry.action)}</strong></td><td>${escapeHtml(entry.details)}</td><td>${escapeHtml(entry.created_at)}</td></tr>`).join("") : `<tr><td colspan="3">No audit actions recorded yet.</td></tr>`;
+  byId("audit-table").innerHTML = logs.length ? logs.map((entry) => `<tr><td><strong>${escapeHtml(entry.action)}</strong></td><td>${escapeHtml(entry.details)}</td><td>${dateTime(entry.created_at)}</td></tr>`).join("") : `<tr><td colspan="3">No audit actions recorded yet.</td></tr>`;
 }
 
 
@@ -271,7 +277,6 @@ function bindBillingActions() {
   byId("generate-invoice").addEventListener("click", async () => {
     if (!state.cart.size) return showToast("Add at least one product first.");
     const discount = Number(byId("discount-input").value || 0);
-    if (discount > state.policies.max_discount_percent) showToast("Discount is above the policy limit. Invoice will be flagged in audit log.");
     try {
       // Re-fetch products from the active tenant immediately before billing.
       // This prevents a stale cart/product ID from causing a backend 404.
@@ -294,7 +299,7 @@ function bindBillingActions() {
       }
       state.products = latestProducts;
       const invoice = await apiRequest("/api/invoices", { method: "POST", body: JSON.stringify({ items: [...state.cart.values()].map((item) => ({ product_id: Number(item.product.id), quantity: item.quantity })), discount_percent: discount }) });
-      state.cart.clear(); byId("discount-input").value = 0; await loadAppData(); showToast(`Invoice generated: ${invoice.invoice_number}`);
+      state.cart.clear(); byId("discount-input").value = 0; await loadAppData(); showToast(`Invoice generated: ${invoice.invoice_number}${discount > state.policies.max_discount_percent ? ". Discount is above the limit, so it was flagged for review." : ""}`);
     } catch (error) { showToast(error.message); }
   });
   const exportInvoiceHistory = async (event) => {
@@ -314,6 +319,15 @@ function bindBillingActions() {
   };
   byId("export-invoices").addEventListener("click", exportInvoiceHistory);
   byId("export-invoices-report")?.addEventListener("click", exportInvoiceHistory);
+  byId("export-cases-report").addEventListener("click", async () => {
+    try {
+      // A plain link can't send the sign-in token, so fetch the file and save it.
+      const blob = await (await apiRequest("/api/reports/cases.csv")).blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a"); link.href = url; link.download = "inventrack-loss-cases.csv";
+      document.body.appendChild(link); link.click(); link.remove(); URL.revokeObjectURL(url);
+    } catch (error) { showToast(error.message); }
+  });
   byId("import-products").addEventListener("click", () => byId("products-csv-file").click());
   byId("products-csv-file").addEventListener("change", async (event) => {
     const file = event.target.files?.[0]; if (!file) return;
@@ -353,8 +367,8 @@ function bindAnalysis() {
       const recommendationHtml = (result.recommendations || []).map((item) => `
         <article class="ml-result"><div><strong>${escapeHtml(item.title)}</strong><small>${escapeHtml(item.evidence)}<br><b>Suggested action:</b> ${escapeHtml(item.action)}</small></div><div class="score">${escapeHtml(item.priority)}</div></article>`).join("");
       const transactionHtml = result.results.map((row) => `
-        <article class="ml-result"><div><strong>${escapeHtml(row.transaction)} · ${row.is_anomaly ? "Model anomaly" : "No model anomaly"}</strong><small>Sales ${currency(row.amount)} · ${row.item_count} line(s) · Discount ${Number(row.discount_percent).toFixed(1)}% · Gross profit ${currency(row.gross_profit)}<br>${escapeHtml((row.rule_flags || []).join("; ") || row.note || "No financial rule triggered.")}</small></div><div class="score">${row.is_anomaly || row.rule_flags?.length ? "Review" : "Normal"}<br><small>Score ${row.anomaly_score}</small></div></article>`).join("");
-      byId("ml-results").innerHTML = `<div class="notice-box">Source: ${escapeHtml(result.mode)}. ${result.model_ran ? "Isolation Forest ran on recorded invoices." : `Only ${result.available_transactions} invoice(s) are available; Isolation Forest needs at least ${result.required_transactions}. Financial and inventory rules still ran.`} No synthetic data is included.</div>
+        <article class="ml-result"><div><strong>${escapeHtml(row.transaction)} · ${row.is_anomaly ? "Model anomaly" : "No model anomaly"}</strong><small>Sales ${currency(row.amount)} · ${row.item_count} item(s) · Discount ${Number(row.discount_percent).toFixed(1)}% · Gross profit ${currency(row.gross_profit)}<br>${escapeHtml((row.rule_flags || []).join("; ") || row.note || "No financial rule triggered.")}</small></div><div class="score">${row.is_anomaly || row.rule_flags?.length ? "Review" : "Normal"}</div></article>`).join("");
+      byId("ml-results").innerHTML = `<div class="notice-box">Source: ${escapeHtml(result.mode)}. ${result.model_ran ? "Isolation Forest ran on recorded invoices." : `Only ${result.available_transactions} invoice line(s) are available; Isolation Forest needs at least ${result.required_transactions}. Financial and inventory rules still ran.`} No synthetic data is included.</div>
         <div class="loss-metrics"><div class="loss-metric"><span>Invoices flagged for review</span><strong>${summary.flagged_transactions || 0}</strong></div><div class="loss-metric"><span>Estimated below-cost loss</span><strong>${currency(summary.estimated_below_cost_loss)}</strong></div><div class="loss-metric"><span>Products needing review</span><strong>${summary.products_needing_review || 0}</strong></div></div>
         <h3>Recommended actions (${(result.recommendations || []).length})</h3>${recommendationHtml || emptyMessage("No recommendations", "No pricing, stock or invoice exceptions were found in the current data.")}
         <h3>Invoice anomaly results (${result.results.length})</h3>${transactionHtml || emptyMessage("No recorded invoices", "Generate invoices to build an analysis history. Product pricing and stock checks are still included.")}
@@ -475,6 +489,13 @@ function bindAll() {
 async function start() {
   const account=getAuthUser();
   if(account){const profile=document.querySelector(".profile-row");if(profile){const strong=profile.querySelector("strong");const small=profile.querySelector("small");if(strong)strong.textContent=account.store_name;if(small)small.textContent=account.email;}const demo=document.querySelector(".demo-pill");if(demo)demo.textContent="PRIVATE WORKSPACE";}
+  if (account) {
+    // Signed-in stores see their own data, so drop the sample-store labels.
+    const store = document.querySelector(".store-switch");
+    if (store) { store.querySelector("strong").textContent = account.store_name; store.querySelector(".store-avatar").textContent = account.store_name.charAt(0).toUpperCase(); }
+    document.querySelector(".overview-demo-note")?.remove();
+  }
+  window.addEventListener("inventrack:auth-expired", () => location.reload(), { once: true });
   bindAll();
   try { await loadAppData(); }
   catch (error) { const page=document.querySelector(".page-content"); if(page) page.innerHTML = `<div class="panel"><h2>Could not load InvenTrack</h2><p>${escapeHtml(error.message)}</p><p>Ensure the FastAPI server is running, then refresh this page.</p></div>`; }

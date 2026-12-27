@@ -2,7 +2,7 @@
 import os
 from datetime import datetime, timezone
 from sqlalchemy import (JSON, CheckConstraint as Check, Column as C, DateTime, ForeignKey as FK,
-                        Integer as I, String as S, UniqueConstraint as U, create_engine)
+                        Integer as I, String as S, UniqueConstraint as U, create_engine, inspect, text)
 from sqlalchemy.orm import declarative_base, sessionmaker
 
 url = os.getenv("DATABASE_URL", "sqlite:///./inventrack.db").replace("postgresql://", "postgresql+psycopg://")
@@ -16,6 +16,7 @@ class Shop(Base):
     __tablename__ = "shops"
     id = C(I, primary_key=True); name = C(S(120), nullable=False)
     max_discount_pct = C(I, nullable=False, default=10)
+    gst_pct = C(I, nullable=False, default=5, server_default="5")
 
 class User(Base):
     __tablename__ = "users"
@@ -36,6 +37,7 @@ class Invoice(Base):
     __tablename__ = "invoices"
     id = C(I, primary_key=True); shop_id = shop_fk()
     user_id = C(FK("users.id"), nullable=False); created = C(DateTime, default=now)
+    gst_pct = C(I, nullable=False, default=5, server_default="5")  # rate at the time of sale
 
 class Line(Base):
     __tablename__ = "invoice_lines"
@@ -58,3 +60,10 @@ class Audit(Base):
     id = C(I, primary_key=True); shop_id = shop_fk()
     user_id = C(FK("users.id"), nullable=False); action = C(S(200), nullable=False)
     at = C(DateTime, default=now)
+
+def migrate():
+    """create_all never alters existing tables, so add newer columns here."""
+    for table in ("shops", "invoices"):
+        if "gst_pct" not in {c["name"] for c in inspect(engine).get_columns(table)}:
+            with engine.begin() as con:
+                con.execute(text(f"ALTER TABLE {table} ADD COLUMN gst_pct INTEGER NOT NULL DEFAULT 5"))
