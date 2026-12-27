@@ -10,7 +10,7 @@ const state = {
   cart: new Map(),
   activeLossFilter: "All",
   revenueChart: null,
-  demoAnalyticsCharts: [],
+  profitCharts: [],
 };
 
 const currency = (value) => new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(value || 0));
@@ -58,6 +58,7 @@ function renderAll() {
   renderPolicyForm();
   renderAuditLog();
   renderCart();
+  if (byId("page-profit-analytics").classList.contains("active")) renderProfitAnalytics();
 }
 
 function navigateTo(pageName) {
@@ -70,7 +71,7 @@ function navigateTo(pageName) {
   byId("page-name").textContent = activeButton ? [...activeButton.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent).join("").trim() : pageName;
   byId("sidebar").classList.remove("open");
   if (pageName === "audit") renderAuditLog();
-  if (pageName === "profit-analytics") renderDemoAnalytics();
+  if (pageName === "profit-analytics") renderProfitAnalytics();
 }
 function bindNavigation() {
   document.body.addEventListener("click", (event) => {
@@ -132,17 +133,62 @@ function renderRevenueChart(invoices) {
   });
 }
 
-function renderDemoAnalytics() {
-if(typeof Chart==="undefined") return;
-state.demoAnalyticsCharts.forEach(c=>c.destroy()); state.demoAnalyticsCharts=[];
-const rev=[8732,7641,9668,10604,9278,12319,11149,9902,12553,11617,13410,10759,14112,12865,15126,12241,15749,14502,16685,13956,17387,15438,18010,16139,19102,17075,20116,18400,21129,19336];
-const profit=rev.map(v=>Math.round(v*.147));
-const common={responsive:true,maintainAspectRatio:false,plugins:{legend:{position:"bottom",labels:{usePointStyle:true,boxWidth:7,color:"#77869a",font:{size:10}}},tooltip:{callbacks:{label:c=>c.dataset.label+": "+currency(c.raw)}}}};
-const add=(id,cfg)=>{const el=byId(id);if(el)state.demoAnalyticsCharts.push(new Chart(el,cfg));};
-add("demo-daily-chart",{type:"line",data:{labels:rev.map((_,i)=>"Day "+(i+1)),datasets:[{label:"Revenue",data:rev,borderColor:"#B6FF3B",backgroundColor:"rgba(182,255,59,.10)",fill:true,tension:.35,pointRadius:1.5},{label:"Estimated net profit",data:profit,borderColor:"#8B7CF6",tension:.35,pointRadius:1.5}]},options:{...common,scales:{x:{grid:{display:false},ticks:{maxTicksLimit:8,color:"#9aa6b5"}},y:{beginAtZero:true,grid:{color:"#f0f2f6"},ticks:{color:"#9aa6b5",callback:v=>"₹"+(v/1000).toFixed(0)+"k"}}}}});
-add("demo-finance-chart",{type:"bar",data:{labels:["Revenue","Cost of goods","Gross profit","Operating costs","Losses","Net profit"],datasets:[{label:"Amount",data:[425000,282000,143000,68000,12500,62500],backgroundColor:["#B6FF3B","#9aa9c3","#8B7CF6","#e9b15d","#e17b70","#8069d8"],borderRadius:5}]},options:{...common,plugins:{...common.plugins,legend:{display:false}},scales:{x:{grid:{display:false},ticks:{color:"#8c99ab"}},y:{beginAtZero:true,grid:{color:"#f0f2f6"},ticks:{color:"#9aa6b5",callback:v=>"₹"+(v/1000).toFixed(0)+"k"}}}}});
-add("demo-category-chart",{type:"doughnut",data:{labels:["Accessories","Audio","Wearables","Power & charging"],datasets:[{data:[175000,115000,82000,53000],backgroundColor:["#B6FF3B","#8B7CF6","#e9b15d","#8B7CF6"],borderWidth:2,borderColor:"#fff"}]},options:{...common,cutout:"66%"}});
-add("demo-loss-chart",{type:"doughnut",data:{labels:["Damaged goods","Expired items","Stock discrepancies","Returns/write-offs"],datasets:[{data:[5000,2500,3000,2000],backgroundColor:["#e17b70","#e9b15d","#B6FF3B","#8B7CF6"],borderWidth:2,borderColor:"#fff"}]},options:{...common,cutout:"66%"}});
+async function renderProfitAnalytics() {
+  // Revenue and impact come from the same endpoint as Overview, so the two pages agree.
+  const summary = await apiRequest("/api/summary");
+  const costs = new Map(state.products.map((product) => [product.id, product.cost_price]));
+  const days = new Map();
+  const products = new Map();
+  let sales = 0, gst = 0, cogs = 0;
+  for (const invoice of state.invoices.slice().reverse()) {
+    const day = new Date(invoice.created_at).toLocaleDateString("en-IN", { day: "2-digit", month: "short" });
+    const total = days.get(day) || { sales: 0, profit: 0 };
+    gst += invoice.gst;
+    for (const item of invoice.items) {
+      const amount = item.quantity * item.unit_price - item.discount;
+      const cost = item.quantity * (costs.get(item.product_id) || 0);
+      sales += amount; cogs += cost;
+      total.sales += amount; total.profit += amount - cost;
+      const row = products.get(item.product_id) || { name: item.product_name, units: 0, sales: 0, profit: 0 };
+      row.units += item.quantity; row.sales += amount; row.profit += amount - cost;
+      products.set(item.product_id, row);
+    }
+    days.set(day, total);
+  }
+  const figures = {
+    revenue: currency(summary.revenue), gross: currency(sales - cogs),
+    margin: `${sales ? ((sales - cogs) / sales * 100).toFixed(1) : "0.0"}%`,
+    impact: currency(summary.potential_impact), sales: currency(sales), gst: currency(gst), cogs: currency(cogs),
+    "stock-value": currency(state.products.reduce((sum, product) => sum + product.stock * product.cost_price, 0)),
+  };
+  Object.entries(figures).forEach(([key, value]) => { byId(`profit-${key}`).textContent = value; });
+
+  const ranked = [...products.values()].sort((a, b) => b.sales - a.sales);
+  byId("profit-top-products").innerHTML = ranked.slice(0, 5).map((row) =>
+    `<tr><td>${escapeHtml(row.name)}</td><td>${row.units}</td><td>${currency(row.sales)}</td><td>${currency(row.profit)}</td></tr>`).join("")
+    || `<tr><td colspan="4">No invoices yet.</td></tr>`;
+
+  if (typeof Chart === "undefined") return;
+  state.profitCharts.forEach((chart) => chart.destroy());
+  state.profitCharts = [];
+  const colors = ["#B6FF3B", "#8B7CF6", "#e9b15d", "#e17b70", "#6fb6d9", "#9aa9c3"];
+  const legend = { position: "bottom", labels: { usePointStyle: true, boxWidth: 7, color: "#9aa6b5", font: { size: 10 } } };
+  const money = { callbacks: { label: (c) => `${c.dataset.label || c.label}: ${currency(c.raw)}` } };
+  const axes = { x: { grid: { display: false }, ticks: { color: "#9aa6b5" } }, y: { beginAtZero: true, grid: { color: "rgba(154,166,181,.15)" }, ticks: { color: "#9aa6b5", callback: (v) => `₹${v.toLocaleString("en-IN")}` } } };
+  const add = (id, type, data, options = {}) => state.profitCharts.push(new Chart(byId(id), { type, data, options: { responsive: true, maintainAspectRatio: false, ...options, plugins: { legend, tooltip: money, ...options.plugins } } }));
+  const doughnut = (id, entries) => add(id, "doughnut", { labels: entries.map((e) => e[0]), datasets: [{ data: entries.map((e) => e[1]), backgroundColor: colors, borderWidth: 0 }] }, { cutout: "66%" });
+
+  add("profit-daily-chart", "bar", { labels: [...days.keys()], datasets: [
+    { label: "Sales", data: [...days.values()].map((d) => d.sales), backgroundColor: colors[0] },
+    { label: "Gross profit", data: [...days.values()].map((d) => d.profit), backgroundColor: colors[1] },
+  ] }, { scales: axes });
+  add("profit-finance-chart", "bar", { labels: ["Sales", "Cost of goods", "Gross profit"], datasets: [{ label: "Amount", data: [sales, cogs, sales - cogs], backgroundColor: [colors[0], colors[5], colors[1]] }] }, { scales: axes, plugins: { legend: { display: false } } });
+  const rest = ranked.slice(5).reduce((sum, row) => sum + row.sales, 0);
+  doughnut("profit-product-chart", [...ranked.slice(0, 5).map((row) => [row.name, row.sales]), ...(rest ? [["Other", rest]] : [])]);
+  const impact = new Map();
+  state.lossCases.filter((item) => !["Dismissed", "Resolved", "Approved"].includes(item.status))
+    .forEach((item) => impact.set(item.category, (impact.get(item.category) || 0) + item.potential_impact));
+  doughnut("profit-loss-chart", [...impact]);
 }
 
 function renderInventory(searchText = byId("product-search")?.value || "") {
