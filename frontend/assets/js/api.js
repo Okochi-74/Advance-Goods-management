@@ -7,6 +7,6 @@ export async function apiRequest(path, options = {}) {
   const token=getAuthToken();
   const headers={ ...(options.body instanceof FormData ? {} : {"Content-Type":"application/json"}), ...(token ? {Authorization:`Bearer ${token}`} : {}), ...(options.headers || {}) };
   const response=await fetch(path,{...options,headers});
-  if(!response.ok){ let message=`Request failed (${response.status})`; try{const body=await response.json();message=body.detail||message;}catch{} if(response.status===401 && !path.startsWith("/api/auth/")){clearAuthSession();window.dispatchEvent(new Event("inventrack:auth-expired"));} throw new Error(message); }
+  if(!response.ok){ let message=`Request failed (${response.status})`; try{const body=await response.json();message=Array.isArray(body.detail)?body.detail.map(e=>`${e.loc?.at(-1)}: ${e.msg}`).join("; "):body.detail||message;}catch{} if(response.status===401 && !path.startsWith("/api/auth/")){clearAuthSession();window.dispatchEvent(new Event("inventrack:auth-expired"));} throw new Error(message); }
   const type=response.headers.get("content-type")||""; return type.includes("application/json")?response.json():response;
 }
